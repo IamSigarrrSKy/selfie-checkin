@@ -303,7 +303,8 @@ function deleteMonth() {
   const a = pick(log), b = pick(lv);
   if (!a.length && !b.length) { ui.alert('ไม่มีข้อมูลของเดือน ' + month + '/' + (year + 543)); return; }
   const msg = 'เดือน ' + month + '/' + (year + 543) + ': เช็คอิน ' + a.length + ' รายการ, วันลา ' + b.length + ' วัน\n' +
-    'รูปของเดือนนี้จะถูกย้ายไปถังขยะใน Google Drive (กู้คืนได้ภายใน 30 วัน)\nลบเลยไหม?';
+    'รูปของเดือนนี้จะถูกย้ายไปถังขยะใน Google Drive (กู้คืนได้ภายใน 30 วัน)\n' +
+    'ใบลงชื่อของเดือนนี้จะว่างหลังลบ ควรส่งออก Excel เก็บไว้ก่อน\nลบเลยไหม?';
   if (ui.alert('ยืนยันการลบ', msg, ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
 
   a.forEach(x => {   // ย้ายรูปไปถังขยะ
@@ -817,6 +818,8 @@ function onSignOpen() {
     .addItem('สร้าง/อัปเดตใบลงชื่อ (เดือนในแท็บตั้งค่า)', 'makeSignSheets')
     .addSeparator()
     .addItem('ส่งออกเป็น Excel', 'exportSignExcel')
+    .addSeparator()
+    .addItem('ลบข้อมูลทั้งเดือน (หลังตรวจหลักฐานเสร็จ)…', 'deleteMonth')
     .addToUi();
 }
 
@@ -1162,6 +1165,20 @@ function signQrBlobs() {
   }).filter(Boolean);
 }
 
+// ใส่รูป QR: ใช้สำเนารูปใหม่ทุกครั้ง ลองซ้ำเมื่อ Google ปฏิเสธชั่วคราว
+// ถ้ายังไม่ได้ก็ข้าม QR นั้น ใบลงชื่อที่เหลือจะยังสร้างต่อจนครบ (เคยล้มทั้งรอบเพราะ "The image could not be inserted")
+function insertQr(sh, blob, col, row, offsetX) {
+  for (let i = 1; i <= 3; i++) {
+    try {
+      sh.insertImage(blob.copyBlob(), col, row, offsetX, 4).setWidth(SIGN_QR_SIZE).setHeight(SIGN_QR_SIZE);
+      return true;
+    } catch (e) {
+      if (i === 3) { console.warn('ใส่ QR ในแท็บ ' + sh.getName() + ' ไม่ได้: ' + e); return false; }
+      Utilities.sleep(1500 * i);
+    }
+  }
+}
+
 // หนึ่งแท็บต่อหนึ่งคน หน้าตาเหมือนใบลงชื่อเดิม (ฟอนต์ TH Sarabun New ตอนเปิดใน Excel)
 function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr, position) {
   const tab = name.replace(/[\[\]*?\/\\:]/g, ' ').slice(0, 99);
@@ -1219,8 +1236,7 @@ function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr
   // ป้ายชื่ออยู่แถวว่างเหนือรูป รวมเซลล์ช่วงเดียวกันแล้วจัดกลาง จึงตรงกลางรูปพอดี
   (qr || []).slice(0, 2).forEach((blob, i) => {
     const col = i ? 3 : 1, span = SIGN_COL_WIDTHS[col - 1] + SIGN_COL_WIDTHS[col];
-    sh.insertImage(blob, col, signerRow, Math.max(0, Math.round((span - SIGN_QR_SIZE) / 2)), 4)
-      .setWidth(SIGN_QR_SIZE).setHeight(SIGN_QR_SIZE);
+    insertQr(sh, blob, col, signerRow, Math.max(0, Math.round((span - SIGN_QR_SIZE) / 2)));
     sh.getRange(signerRow - 1, col, 1, 2).merge().setValue(SIGN_QR_LABELS[i] || '')
       .setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('bottom');
   });
