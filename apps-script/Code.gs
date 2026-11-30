@@ -1186,7 +1186,6 @@ function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr
   }
   sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).breakApart();
   sh.clear();
-  sh.getImages().forEach(img => img.remove());   // QR รอบก่อน
   trimColumns(sh, 8);
   const self = ['ลงชื่อ.................................................', '(' + name + ')', position, '......./......../............'];
   const need = 4 + days + 1 + self.length + 1 + signer.length;
@@ -1231,9 +1230,14 @@ function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr
   signer.forEach((line, i) => sh.getRange(signerRow + i, 5, 1, 4).merge().setValue(line).setHorizontalAlignment('center'));
   // QR วางเรียงกันที่มุมล่างซ้าย ข้างช่องผู้ลงนาม: ใบแรกกลางคอลัมน์ A–B ใบที่สองกลางคอลัมน์ C–D
   // ป้ายชื่ออยู่แถวว่างเหนือรูป รวมเซลล์ช่วงเดียวกันแล้วจัดกลาง จึงตรงกลางรูปพอดี
-  (qr || []).slice(0, 2).forEach((q, i) => {
+  // ใส่รูปใหม่เฉพาะเมื่อยังไม่มี หรืออยู่ผิดแถว (เดือนที่จำนวนวันต่างกัน) Google จำกัดจำนวนครั้งที่ใส่รูปต่อวัน
+  // เดิมลบแล้วใส่ใหม่ทุกรอบ (ทุกชั่วโมงและทุกครั้งที่มีคนเช็คอิน) จนใส่ไม่ได้
+  const list = (qr || []).slice(0, 2), imgs = sh.getImages();
+  const inPlace = imgs.length === list.length && imgs.every(img => img.getAnchorCell().getRow() === signerRow);
+  if (!inPlace) imgs.forEach(img => img.remove());
+  list.forEach((q, i) => {
     const col = i ? 3 : 1, span = SIGN_COL_WIDTHS[col - 1] + SIGN_COL_WIDTHS[col];
-    insertQr(sh, q, col, signerRow, Math.max(0, Math.round((span - SIGN_QR_SIZE) / 2)));
+    if (!inPlace) insertQr(sh, q, col, signerRow, Math.max(0, Math.round((span - SIGN_QR_SIZE) / 2)));
     sh.getRange(signerRow - 1, col, 1, 2).merge().setValue(SIGN_QR_LABELS[i] || '')
       .setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('bottom');
   });
