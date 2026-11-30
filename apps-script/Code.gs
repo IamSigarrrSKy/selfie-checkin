@@ -1132,7 +1132,7 @@ function makeSignSheets() {
 
   const names = Object.keys(listed).filter(n => listed[n][2] === true).sort((a, b) => a.localeCompare(b, 'th'));
   const top = o => Object.keys(o).sort((a, b) => o[b] - o[a])[0];
-  const made = {}, qr = signQrBlobs();
+  const made = {}, qr = SIGN_QR_URLS.map(u => ({ url: u }));   // QR ที่ใช้ร่วมกันทุกแท็บ
   names.forEach(name => {
     const p = people[name] || { regions: {}, monthRegions: {}, days: {}, leaves: {} };
     const region = listed[name][1] || top(p.monthRegions) || top(p.regions) || OTHER_REGION;
@@ -1159,22 +1159,19 @@ const SIGN_QR_LABELS = ['ระบบเช็คอิน', 'ข้อมูล
 // ตำแหน่งในช่องลงชื่อผู้ปฏิบัติงาน เมื่อคอลัมน์ "ตำแหน่ง" ในแท็บรายชื่อว่าง
 const SIGN_DEFAULT_POSITION = 'เจ้าหน้าที่วิเคราะห์นโยบายและแผน';
 
-function signQrBlobs() {
-  return SIGN_QR_URLS.map(u => {
-    try { return UrlFetchApp.fetch(u).getBlob(); } catch (e) { console.warn('โหลด QR ไม่ได้: ' + u + ' ' + e); return null; }   // ข้าม QR นั้น
-  }).filter(Boolean);
-}
-
-// ใส่รูป QR: ใช้สำเนารูปใหม่ทุกครั้ง ลองซ้ำเมื่อ Google ปฏิเสธชั่วคราว
-// ถ้ายังไม่ได้ก็ข้าม QR นั้น ใบลงชื่อที่เหลือจะยังสร้างต่อจนครบ (เคยล้มทั้งรอบเพราะ "The image could not be inserted")
-function insertQr(sh, blob, col, row, offsetX) {
-  for (let i = 1; i <= 3; i++) {
+// ใส่รูป QR: ให้ Google ดึงรูปจากลิงก์เอง (ส่งไฟล์รูปตรงๆ เคยถูกปฏิเสธ "The image could not be inserted")
+// ไม่ได้จึงลองส่งไฟล์รูป ถ้ายังไม่ได้ก็ข้าม QR นั้น ใบลงชื่อที่เหลือจะยังสร้างต่อจนครบ
+function insertQr(sh, q, col, row, offsetX) {
+  const tries = [
+    () => sh.insertImage(q.url, col, row, offsetX, 4),
+    () => sh.insertImage((q.blob = q.blob || UrlFetchApp.fetch(q.url).getBlob()).copyBlob(), col, row, offsetX, 4)
+  ];
+  for (let i = 0; i < tries.length; i++) {
     try {
-      sh.insertImage(blob.copyBlob(), col, row, offsetX, 4).setWidth(SIGN_QR_SIZE).setHeight(SIGN_QR_SIZE);
+      tries[i]().setWidth(SIGN_QR_SIZE).setHeight(SIGN_QR_SIZE);
       return true;
     } catch (e) {
-      if (i === 3) { console.warn('ใส่ QR ในแท็บ ' + sh.getName() + ' ไม่ได้: ' + e); return false; }
-      Utilities.sleep(1500 * i);
+      if (i === tries.length - 1) { console.warn('ใส่ QR ในแท็บ ' + sh.getName() + ' ไม่ได้: ' + e); return false; }
     }
   }
 }
@@ -1234,9 +1231,9 @@ function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr
   signer.forEach((line, i) => sh.getRange(signerRow + i, 5, 1, 4).merge().setValue(line).setHorizontalAlignment('center'));
   // QR วางเรียงกันที่มุมล่างซ้าย ข้างช่องผู้ลงนาม: ใบแรกกลางคอลัมน์ A–B ใบที่สองกลางคอลัมน์ C–D
   // ป้ายชื่ออยู่แถวว่างเหนือรูป รวมเซลล์ช่วงเดียวกันแล้วจัดกลาง จึงตรงกลางรูปพอดี
-  (qr || []).slice(0, 2).forEach((blob, i) => {
+  (qr || []).slice(0, 2).forEach((q, i) => {
     const col = i ? 3 : 1, span = SIGN_COL_WIDTHS[col - 1] + SIGN_COL_WIDTHS[col];
-    insertQr(sh, blob, col, signerRow, Math.max(0, Math.round((span - SIGN_QR_SIZE) / 2)));
+    insertQr(sh, q, col, signerRow, Math.max(0, Math.round((span - SIGN_QR_SIZE) / 2)));
     sh.getRange(signerRow - 1, col, 1, 2).merge().setValue(SIGN_QR_LABELS[i] || '')
       .setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('bottom');
   });
