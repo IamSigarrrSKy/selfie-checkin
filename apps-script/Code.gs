@@ -1153,28 +1153,10 @@ const SIGN_QR_URLS = [
   'https://iamsigarrrsky.github.io/selfie-checkin/qr/qr-1.png',
   'https://iamsigarrrsky.github.io/selfie-checkin/qr/qr-2.png'
 ];
-const SIGN_QR_SIZE = 140;
 const SIGN_COL_WIDTHS = [116, 68, 116, 130, 108, 130, 112, 150];   // ความกว้างคอลัมน์ A–H ของใบลงชื่อ (พิกเซล)
 const SIGN_QR_LABELS = ['ระบบเช็คอิน', 'ข้อมูลเช็คอิน'];   // ข้อความเหนือ QR แต่ละอัน
 // ตำแหน่งในช่องลงชื่อผู้ปฏิบัติงาน เมื่อคอลัมน์ "ตำแหน่ง" ในแท็บรายชื่อว่าง
 const SIGN_DEFAULT_POSITION = 'เจ้าหน้าที่วิเคราะห์นโยบายและแผน';
-
-// ใส่รูป QR: ให้ Google ดึงรูปจากลิงก์เอง (ส่งไฟล์รูปตรงๆ เคยถูกปฏิเสธ "The image could not be inserted")
-// ไม่ได้จึงลองส่งไฟล์รูป ถ้ายังไม่ได้ก็ข้าม QR นั้น ใบลงชื่อที่เหลือจะยังสร้างต่อจนครบ
-function insertQr(sh, q, col, row, offsetX) {
-  const tries = [
-    () => sh.insertImage(q.url, col, row, offsetX, 4),
-    () => sh.insertImage((q.blob = q.blob || UrlFetchApp.fetch(q.url).getBlob()).copyBlob(), col, row, offsetX, 4)
-  ];
-  for (let i = 0; i < tries.length; i++) {
-    try {
-      tries[i]().setWidth(SIGN_QR_SIZE).setHeight(SIGN_QR_SIZE);
-      return true;
-    } catch (e) {
-      if (i === tries.length - 1) { console.warn('ใส่ QR ในแท็บ ' + sh.getName() + ' ไม่ได้: ' + e); return false; }
-    }
-  }
-}
 
 // หนึ่งแท็บต่อหนึ่งคน หน้าตาเหมือนใบลงชื่อเดิม (ฟอนต์ TH Sarabun New ตอนเปิดใน Excel)
 function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr, position) {
@@ -1228,18 +1210,22 @@ function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr
   const selfRow = 6 + days, signerRow = selfRow + self.length + 1;
   self.forEach((line, i) => sh.getRange(selfRow + i, 5, 1, 4).merge().setValue(line).setHorizontalAlignment('center'));
   signer.forEach((line, i) => sh.getRange(signerRow + i, 5, 1, 4).merge().setValue(line).setHorizontalAlignment('center'));
-  // QR วางเรียงกันที่มุมล่างซ้าย ข้างช่องผู้ลงนาม: ใบแรกกลางคอลัมน์ A–B ใบที่สองกลางคอลัมน์ C–D
-  // ป้ายชื่ออยู่แถวว่างเหนือรูป รวมเซลล์ช่วงเดียวกันแล้วจัดกลาง จึงตรงกลางรูปพอดี
-  // ใส่รูปใหม่เฉพาะเมื่อยังไม่มี หรืออยู่ผิดแถว (เดือนที่จำนวนวันต่างกัน) Google จำกัดจำนวนครั้งที่ใส่รูปต่อวัน
-  // เดิมลบแล้วใส่ใหม่ทุกรอบ (ทุกชั่วโมงและทุกครั้งที่มีคนเช็คอิน) จนใส่ไม่ได้
-  const list = (qr || []).slice(0, 2), imgs = sh.getImages();
-  const inPlace = imgs.length === list.length && imgs.every(img => img.getAnchorCell().getRow() === signerRow);
-  if (!inPlace) imgs.forEach(img => img.remove());
-  list.forEach((q, i) => {
-    const col = i ? 3 : 1, span = SIGN_COL_WIDTHS[col - 1] + SIGN_COL_WIDTHS[col];
-    if (!inPlace) insertQr(sh, q, col, signerRow, Math.max(0, Math.round((span - SIGN_QR_SIZE) / 2)));
-    sh.getRange(signerRow - 1, col, 1, 2).merge().setValue(SIGN_QR_LABELS[i] || '')
+  // QR มุมล่างซ้าย ข้างช่องผู้ลงนาม: ใบแรกในคอลัมน์ A–B ใบที่สองในคอลัมน์ C–D ป้ายชื่ออยู่แถวว่างเหนือรูป
+  // ใส่เป็นรูปในเซลล์ (รวมเซลล์ 2 คอลัมน์ × ความสูงช่องผู้ลงนาม) แทนรูปลอย ซึ่ง Google ปฏิเสธต่อเนื่อง
+  // ("The image could not be inserted") ทำให้ใบลงชื่อเคยค้างและ QR หาย
+  sh.getImages().forEach(img => img.remove());   // รูปลอยแบบเดิม (ถ้ามีค้าง)
+  (qr || []).slice(0, 2).forEach((q, i) => {
+    const col = i ? 3 : 1, label = SIGN_QR_LABELS[i] || '';
+    sh.getRange(signerRow - 1, col, 1, 2).merge().setValue(label)
       .setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('bottom');
+    const box = sh.getRange(signerRow, col, signer.length, 2).merge()
+      .setHorizontalAlignment('center').setVerticalAlignment('middle');
+    try {
+      box.setValue(SpreadsheetApp.newCellImage().setSourceUrl(q.url).setAltTextTitle(label).build());
+    } catch (e) {
+      console.warn('ใส่รูป QR ในเซลล์ไม่ได้ ใช้สูตร IMAGE แทน: ' + e);
+      box.setFormula('=IMAGE("' + q.url + '")');
+    }
   });
   return sh;
 }
