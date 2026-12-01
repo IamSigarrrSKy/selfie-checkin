@@ -840,6 +840,10 @@ function exportSignExcel() {
 
 function buildSignExcel(ss, name) {
   SpreadsheetApp.flush();
+  // แถวที่ QR เริ่ม (ใต้ป้าย "ระบบเช็คอิน") ทุกแท็บในเดือนเดียวกันอยู่แถวเดียวกัน
+  const first = ss.getSheets().filter(isSignTab)[0];
+  const label = first && first.createTextFinder(SIGN_QR_LABELS[0]).matchEntireCell(true).findNext();
+  const qrRow = label ? label.getRow() + 1 : 0;
   // คัดลอกไฟล์ชั่วคราว ตัดแท็บตั้งค่าออก แล้วให้ Google แปลงเป็น .xlsx
   const tmp = ss.copy('ส่งออกชั่วคราว ' + name);
   const tmpFile = DriveApp.getFileById(tmp.getId());
@@ -848,7 +852,7 @@ function buildSignExcel(ss, name) {
     SpreadsheetApp.flush();
     const xlsx = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + tmp.getId() + '/export?format=xlsx',
       { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } }).getBlob().setContentType('application/zip');
-    const parts = Utilities.unzip(xlsx).map(fixExcelPart);
+    const parts = addQrToXlsx(Utilities.unzip(xlsx).map(fixExcelPart), qrRow);
     const out = Utilities.zip(parts, name).setContentType(MimeType.MICROSOFT_EXCEL);
     const it = DriveApp.getFoldersByName(EXCEL_FOLDER);
     const folder = it.hasNext() ? it.next() : DriveApp.createFolder(EXCEL_FOLDER);
@@ -858,6 +862,60 @@ function buildSignExcel(ss, name) {
   } finally {
     tmpFile.setTrashed(true);
   }
+}
+
+// ฝังรูป QR ลงไฟล์ Excel เอง (Google ไม่ยอมใส่รูปลงไฟล์ใบลงชื่อ) ทุกแท็บที่ส่งออกเป็นใบลงชื่อ
+// ใบแรกกลางคอลัมน์ A–B ใบที่สองกลางคอลัมน์ C–D เริ่มที่แถว qrRow
+function addQrToXlsx(parts, qrRow) {
+  if (!qrRow) return parts;
+  const imgs = SIGN_QR_URLS.map(u => { try { return UrlFetchApp.fetch(u).getBlob().getBytes(); } catch (e) { return null; } });
+  if (imgs.some(b => !b)) { console.warn('โหลดรูป QR ไม่ได้ ไฟล์ Excel จะไม่มี QR'); return parts; }
+  const byName = {};
+  parts.forEach(p => { byName[p.getName()] = p; });
+  const out = parts.slice(), px = 9525, size = 140 * px;
+  const offset = col => Math.round((SIGN_COL_WIDTHS[col] + SIGN_COL_WIDTHS[col + 1] - 140) / 2) * px;
+  const pic = (i, col) => '<xdr:oneCellAnchor><xdr:from><xdr:col>' + col + '</xdr:col><xdr:colOff>' + offset(col) +
+    '</xdr:colOff><xdr:row>' + (qrRow - 1) + '</xdr:row><xdr:rowOff>38100</xdr:rowOff></xdr:from>' +
+    '<xdr:ext cx="' + size + '" cy="' + size + '"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="' + (i + 2) + '" name="QR ' + (i + 1) + '"/>' +
+    '<xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rIdQr' + (i + 1) +
+    '"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + size + '" cy="' + size +
+    '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>';
+  const drawingXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr ' +
+    'xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" ' +
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' + pic(0, 0) + pic(1, 2) + '</xdr:wsDr>';
+  const drawingRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    imgs.map((b, i) => '<Relationship Id="rIdQr' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" ' +
+      'Target="../media/qr-' + (i + 1) + '.png"/>').join('') + '</Relationships>';
+
+  // แต่ละแท็บมีไฟล์ drawing ว่างอยู่แล้ว (ดูจาก rels ของแท็บ) แทนด้วย drawing ที่มีรูป QR
+  let added = 0;
+  Object.keys(byName).filter(n => /^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/.test(n)).forEach(n => {
+    const m = byName[n].getDataAsString('UTF-8').match(/Target="\.\.\/drawings\/(drawing\d+\.xml)"/);
+    if (!m) return;
+    const path = 'xl/drawings/' + m[1], relsPath = 'xl/drawings/_rels/' + m[1] + '.rels';
+    const idx = out.findIndex(p => p.getName() === path);
+    const blob = Utilities.newBlob(drawingXml, 'application/xml', path);
+    if (idx >= 0) out[idx] = blob; else out.push(blob);
+    const ridx = out.findIndex(p => p.getName() === relsPath);
+    const rblob = Utilities.newBlob(drawingRels, 'application/xml', relsPath);
+    if (ridx >= 0) out[ridx] = rblob; else out.push(rblob);
+    added++;
+  });
+  if (!added) return parts;
+  imgs.forEach((b, i) => out.push(Utilities.newBlob(b, 'image/png', 'xl/media/qr-' + (i + 1) + '.png')));
+  const ct = out.findIndex(p => p.getName() === '[Content_Types].xml');
+  let ctXml = out[ct].getDataAsString('UTF-8');
+  if (!/Extension="png"/i.test(ctXml)) ctXml = ctXml.replace(/(<Types[^>]*>)/, '$1<Default Extension="png" ContentType="image/png"/>');
+  if (ctXml.indexOf('/xl/drawings/') < 0 && !/Extension="xml"[^>]*drawing/.test(ctXml)) {
+    // ไฟล์ drawing ที่ Google ส่งออกมีชนิดลงทะเบียนอยู่แล้ว กรณีไม่มีก็เพิ่มให้
+    Object.keys(byName).filter(n => /^xl\/drawings\/drawing\d+\.xml$/.test(n)).forEach(n => {
+      ctXml = ctXml.replace('</Types>', '<Override PartName="/' + n + '" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>');
+    });
+  }
+  out[ct] = Utilities.newBlob(ctXml, 'application/xml', '[Content_Types].xml');
+  return out;
 }
 
 // แก้ไฟล์ภายใน .xlsx: ฟอนต์ Sarabun → TH Sarabun New (ขยายขนาดตามสัดส่วน) และตั้งหน้ากระดาษ A4 แนวตั้ง พอดีหนึ่งหน้า
@@ -875,6 +933,8 @@ function fixExcelPart(blob) {
   } else {
     // ลำดับแท็กใน worksheet ต้องถูกตามมาตรฐาน ไม่งั้น Excel จะขึ้นว่าไฟล์เสีย
     const setup = '<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="1"/>';
+    // ช่องสูตร IMAGE() (QR บนจอ Google Sheet) ใน Excel รุ่นเก่าจะขึ้น #NAME? ทำเป็นช่องว่าง รูป QR ใส่แยกเป็น drawing แทน
+    xml = xml.replace(/<c ([^>]*?)>\s*<f>IMAGE\([\s\S]*?<\/f>[\s\S]*?<\/c>/g, (m, attrs) => '<c ' + attrs.replace(/\s*t="[^"]*"/, '') + '/>');
     xml = xml.replace(/<pageSetup[^>]*\/>/g, '');
     if (/<pageMargins[^>]*\/>/.test(xml)) xml = xml.replace(/(<pageMargins[^>]*\/>)/, '$1' + setup);
     else {
@@ -1211,21 +1271,15 @@ function writeSignTab(ss, name, head, year, month, days, p, holidays, signer, qr
   self.forEach((line, i) => sh.getRange(selfRow + i, 5, 1, 4).merge().setValue(line).setHorizontalAlignment('center'));
   signer.forEach((line, i) => sh.getRange(signerRow + i, 5, 1, 4).merge().setValue(line).setHorizontalAlignment('center'));
   // QR มุมล่างซ้าย ข้างช่องผู้ลงนาม: ใบแรกในคอลัมน์ A–B ใบที่สองในคอลัมน์ C–D ป้ายชื่ออยู่แถวว่างเหนือรูป
-  // ใส่เป็นรูปในเซลล์ (รวมเซลล์ 2 คอลัมน์ × ความสูงช่องผู้ลงนาม) แทนรูปลอย ซึ่ง Google ปฏิเสธต่อเนื่อง
-  // ("The image could not be inserted") ทำให้ใบลงชื่อเคยค้างและ QR หาย
+  // Google ไม่ยอมใส่รูปลงไฟล์นี้ (ทั้งรูปลอยและรูปในเซลล์) บนจอจึงใช้สูตร IMAGE() ดึงรูปจากลิงก์
+  // ส่วนไฟล์ Excel ที่ส่งออก ระบบฝังรูปให้เองตอนส่งออก (addQrToXlsx)
   sh.getImages().forEach(img => img.remove());   // รูปลอยแบบเดิม (ถ้ามีค้าง)
   (qr || []).slice(0, 2).forEach((q, i) => {
-    const col = i ? 3 : 1, label = SIGN_QR_LABELS[i] || '';
-    sh.getRange(signerRow - 1, col, 1, 2).merge().setValue(label)
+    const col = i ? 3 : 1;
+    sh.getRange(signerRow - 1, col, 1, 2).merge().setValue(SIGN_QR_LABELS[i] || '')
       .setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('bottom');
-    const box = sh.getRange(signerRow, col, signer.length, 2).merge()
-      .setHorizontalAlignment('center').setVerticalAlignment('middle');
-    try {
-      box.setValue(SpreadsheetApp.newCellImage().setSourceUrl(q.url).setAltTextTitle(label).build());
-    } catch (e) {
-      console.warn('ใส่รูป QR ในเซลล์ไม่ได้ ใช้สูตร IMAGE แทน: ' + e);
-      box.setFormula('=IMAGE("' + q.url + '")');
-    }
+    sh.getRange(signerRow, col, signer.length, 2).merge()
+      .setHorizontalAlignment('center').setVerticalAlignment('middle').setFormula('=IMAGE("' + q.url + '")');
   });
   return sh;
 }
