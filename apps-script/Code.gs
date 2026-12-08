@@ -935,6 +935,10 @@ function fixExcelPart(blob) {
     const setup = '<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="1"/>';
     // ช่องสูตร IMAGE() (QR บนจอ Google Sheet) ใน Excel รุ่นเก่าจะขึ้น #NAME? ทำเป็นช่องว่าง รูป QR ใส่แยกเป็น drawing แทน
     xml = xml.replace(/<c ([^>]*?)>\s*<f>IMAGE\([\s\S]*?<\/f>[\s\S]*?<\/c>/g, (m, attrs) => '<c ' + attrs.replace(/\s*t="[^"]*"/, '') + '/>');
+    // ไม่ให้ Excel แสดงหรือพิมพ์เส้นตารางของเซลล์ว่าง (เส้นที่ต้องการมีเฉพาะกรอบตารางที่ใส่ไว้เอง)
+    xml = xml.replace(/<printOptions[^>]*\/>/g, '');
+    xml = xml.replace(/<sheetView\b([^>]*?)(\/?)>/g, (m, attrs, close) =>
+      '<sheetView' + attrs.replace(/\s*showGridLines="[^"]*"/, '') + ' showGridLines="0"' + close + '>');
     xml = xml.replace(/<pageSetup[^>]*\/>/g, '');
     if (/<pageMargins[^>]*\/>/.test(xml)) xml = xml.replace(/(<pageMargins[^>]*\/>)/, '$1' + setup);
     else {
